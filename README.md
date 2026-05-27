@@ -26,9 +26,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # full history needed to diff against base
-      - uses: rotem1230/dravix-agent/actions/scan-diff@v0.2.1
+      - uses: rotem1230/dravix-agent/actions/scan-diff@v0.3.0
         with:
-          dravix-version: '0.2.1'   # pin for reproducible CI
+          dravix-version: '0.3.0'   # pin for reproducible CI
           fail-on: block            # block | warn | never
 ```
 

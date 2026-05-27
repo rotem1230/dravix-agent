@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # full history so we can diff against base
-      - uses: rotem1230/dravix-agent/actions/scan-diff@v0.2.1
+      - uses: rotem1230/dravix-agent/actions/scan-diff@v0.3.0
         with:
           fail-on: block
 ```
@@ -31,7 +31,7 @@ jobs:
 | Input | Default | Description |
 |---|---|---|
 | `node-version` | `20` | Node.js version (>=18). |
-| `dravix-version` | `latest` | npm tag/version of `dravix-agent` to install. Pin to a specific version (e.g. `0.2.1`) for reproducible CI. |
+| `dravix-version` | `latest` | npm tag/version of `dravix-agent` to install. Pin to a specific version (e.g. `0.3.0`) for reproducible CI. |
 | `base-ref` | `$GITHUB_BASE_REF` | Branch to diff against. Auto-detected for `pull_request` events. |
 | `fail-on` | `block` | When to mark the job failed: `block` (default), `warn` (any warning fails), `never` (always pass — annotations only). |
 | `context-slop` | `0` | Include findings within ±N lines of an added line. `0` is strict (recommended). |
@@ -58,7 +58,7 @@ line) but available in the JSON report.
 
 ## Tips
 
-- **Pin the version** for reproducible CI: `dravix-version: 0.2.1`.
+- **Pin the version** for reproducible CI: `dravix-version: 0.3.0`.
 - **Use `fetch-depth: 0`** in checkout, otherwise the diff has no base to
   compare against.
 - For `pull_request_target` events (privileged), be aware that the diff is
