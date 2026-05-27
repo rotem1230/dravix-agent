@@ -1,0 +1,157 @@
+name: 'Dravix Scan Diff'
+description: 'Run dravix-agent scan-diff on a PR — flags only NEW issues, posts inline annotations'
+author: 'rotem1230'
+branding:
+  icon: 'shield'
+  color: 'purple'
+
+inputs:
+  node-version:
+    description: 'Node.js version (must be 18.x or higher)'
+    required: false
+    default: '20'
+  dravix-version:
+    description: 'dravix-agent version to install (npm tag or version)'
+    required: false
+    default: 'latest'
+  base-ref:
+    description: 'Base ref to diff against (defaults to PR base / origin/main)'
+    required: false
+    default: ''
+  fail-on:
+    description: 'Job result behaviour: block | warn | never'
+    required: false
+    default: 'block'
+  context-slop:
+    description: 'Include findings within +/-N lines of an added line (default 0)'
+    required: false
+    default: '0'
+  aegis-disable:
+    description: 'Set to "1" to bypass the gate entirely (debug)'
+    required: false
+    default: ''
+
+outputs:
+  verdict:
+    description: 'allow | warn | block'
+    value: ${{ steps.scan.outputs.verdict }}
+  total-findings:
+    description: 'Total surviving findings count'
+    value: ${{ steps.scan.outputs.total-findings }}
+  report-path:
+    description: 'Path to the full JSON report'
+    value: ${{ steps.scan.outputs.report-path }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Fetch base ref (full history)
+      shell: bash
+      env:
+        # Bind input to env BEFORE bash sees it — prevents script injection
+        # when callers pass attacker-controlled values like the PR head ref.
+        # See GitHub's security-hardening-for-github-actions guide.
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
+      run: |
+        # GitHub's default checkout is shallow (depth=1); diff against base needs history.
+        # If base-ref is empty, derive from the PR event (GITHUB_BASE_REF).
+        BASE_REF="${INPUT_BASE_REF:-$GITHUB_BASE_REF}"
+        # Reject anything that doesn't look like a ref. Belt+suspenders: this
+        # value is later passed via env to aegis scan-diff which validates again.
+        if ! printf '%s' "$BASE_REF" | grep -qE '^[A-Za-z0-9._/~^@][A-Za-z0-9._/~^@-]*$'; then
+          if [ -n "$BASE_REF" ]; then
+            echo "::warning::dravix-agent: base-ref '$BASE_REF' has unsafe characters; ignoring"
+            BASE_REF=""
+          fi
+        fi
+        if [ -n "$BASE_REF" ]; then
+          git fetch --no-tags --depth=200 origin "$BASE_REF":"refs/remotes/origin/$BASE_REF" || true
+          echo "DRAVIX_BASE_REF=origin/$BASE_REF" >> "$GITHUB_ENV"
+        fi
+
+    - name: Install dravix-agent
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.dravix-version }}
+      run: |
+        # Validate the version string strictly — npm version specifiers can
+        # contain `:` (git URLs), `@` (scoped packages), etc. but we only
+        # need semver-ish strings or the literal "latest".
+        if ! printf '%s' "$INPUT_VERSION" | grep -qE '^[A-Za-z0-9._-]+$'; then
+          echo "::error::dravix-agent: invalid dravix-version '$INPUT_VERSION'"
+          exit 1
+        fi
+        npm install -g "dravix-agent@${INPUT_VERSION}"
+        aegis --version
+
+    - name: Scan diff
+      id: scan
+      shell: bash
+      env:
+        AEGIS_DISABLE: ${{ inputs.aegis-disable }}
+        INPUT_CONTEXT_SLOP: ${{ inputs.context-slop }}
+      run: |
+        set -o pipefail
+        # Validate context-slop is a non-negative integer (action.yml input
+        # values are strings; the CLI also validates).
+        if ! printf '%s' "$INPUT_CONTEXT_SLOP" | grep -qE '^[0-9]+$'; then
+          echo "::error::dravix-agent: context-slop must be a non-negative integer"
+          exit 1
+        fi
+        REPORT="$RUNNER_TEMP/dravix-scan-diff.json"
+        BASE_ARG=""
+        if [ -n "${DRAVIX_BASE_REF:-}" ]; then
+          BASE_ARG="--base $DRAVIX_BASE_REF"
+        fi
+        # Run scan-diff. Always capture JSON; render annotations from it.
+        # Exit code from scan-diff: 0 allow / 1 warn / 2 block. We don't fail
+        # the step yet — that decision is `fail-on` below.
+        aegis scan-diff $BASE_ARG --context "${INPUT_CONTEXT_SLOP}" > "$REPORT" || true
+
+        # Parse + render GitHub annotations (inline PR comments). The renderer
+        # is a standalone .cjs file so we don't have to fight YAML + shell +
+        # heredoc indentation rules in this action body. The renderer's
+        # fail-safe contract: on any failure path it writes verdict=block
+        # to $GITHUB_OUTPUT so the enforce-gate step blocks the job.
+        node "$GITHUB_ACTION_PATH/render-annotations.cjs" "$REPORT"
+
+    - name: Enforce gate
+      shell: bash
+      env:
+        DRAVIX_FAIL_ON: ${{ inputs.fail-on }}
+        DRAVIX_VERDICT: ${{ steps.scan.outputs.verdict }}
+      run: |
+        # Defense in depth: render-annotations.cjs writes verdict=block on
+        # parse failure, but if the renderer itself never ran (e.g. earlier
+        # step crashed before reaching it) $DRAVIX_VERDICT is empty here.
+        # An empty/unknown verdict is treated as block in every mode except
+        # explicit `never` — a security gate must fail closed, not open.
+        case "$DRAVIX_FAIL_ON" in
+          never)
+            exit 0 ;;
+          warn)
+            case "$DRAVIX_VERDICT" in
+              allow) exit 0 ;;
+              warn|block)
+                echo "::error::Dravix gate verdict: $DRAVIX_VERDICT (fail-on=warn)"
+                exit 1 ;;
+              *)
+                echo "::error::Dravix gate produced no verdict (got '$DRAVIX_VERDICT'); fail-safe blocking"
+                exit 1 ;;
+            esac ;;
+          block|*)
+            case "$DRAVIX_VERDICT" in
+              allow|warn) exit 0 ;;
+              block)
+                echo "::error::Dravix gate verdict: block"
+                exit 1 ;;
+              *)
+                echo "::error::Dravix gate produced no verdict (got '$DRAVIX_VERDICT'); fail-safe blocking"
+                exit 1 ;;
+            esac ;;
+        esac

@@ -1,0 +1,23 @@
+# Example workflow: run dravix scan-diff on every PR.
+# Copy to .github/workflows/dravix.yml in your repo.
+
+name: Dravix Scan Diff
+on:
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    permissions:
+      # Annotations require contents:read; nothing else.
+      contents: read
+      pull-requests: write   # OPTIONAL: only needed for separate `gh pr review` flows
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history needed to diff against base
+      - uses: rotem1230/dravix-agent/actions/scan-diff@v0.2.1
+        with:
+          dravix-version: '0.2.1'   # pin for reproducible CI
+          fail-on: block
